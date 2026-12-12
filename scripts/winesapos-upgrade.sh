@@ -92,11 +92,12 @@ install_static_crudini() {
 }
 
 install_static_pacman() {
+    local current_pacman="${CMD_PACMAN:-/usr/bin/pacman}"
     CMD_PACMAN=/usr/bin/pacman-static
     export CMD_PACMAN
     if ! ls "${CMD_PACMAN}" &> /dev/null; then
         # This package is provided by the Chaotic AUR repository.
-        if ! /usr/bin/pacman --noconfirm -S pacman-static; then
+        if ! "${current_pacman}" --noconfirm -S pacman-static; then
             export CMD_PACMAN=/usr/local/bin/pacman-static
             if ! ls "${CMD_PACMAN}" &> /dev/null; then
                 "${CMD_CURL}" --location --remote-name https://pkgbuild.com/~morganamilo/pacman-static/x86_64/bin/pacman-static --output-dir /usr/local/bin/
@@ -113,9 +114,17 @@ install_static_pacman() {
         "${CMD_CURL}" --location --remote-name https://winesapos.lukeshort.cloud/repo/winesapos-4.2.0/x86_64/pacman-static-7.0.0.r3.g7736133-8-x86_64.pkg.tar.xz --output-dir /tmp/
         tar -xvf /tmp/pacman-static-7.0.0.r3.g7736133-8-x86_64.pkg.tar.xz -C /tmp/
         mv /tmp/usr/bin/pacman-static /usr/local/bin/pacman-static-7.0.0
+        mv /tmp/usr/bin/pacman-conf-static /usr/local/bin/pacman-conf-static-7.0.0
         if /usr/local/bin/pacman-static-7.0.0 --version &> /dev/null; then
             export CMD_PACMAN=/usr/local/bin/pacman-static-7.0.0
         fi
+    fi
+    if [ -x /usr/bin/pacman-conf-static ]; then
+        export CMD_PACMAN_CONF=/usr/bin/pacman-conf-static
+    elif [ -x /usr/local/bin/pacman-conf-static-7.0.0 ]; then
+        export CMD_PACMAN_CONF=/usr/local/bin/pacman-conf-static-7.0.0
+    else
+        export CMD_PACMAN_CONF=/usr/bin/pacman-conf
     fi
 }
 
@@ -124,7 +133,7 @@ install_static_paru() {
     export CMD_AUR
     if ! ls "${CMD_AUR}" &> /dev/null; then
         # This package is provided by the winesapOS repository.
-        if ! /usr/bin/pacman --noconfirm -S paru-static; then
+        if ! "${CMD_PACMAN:-/usr/bin/pacman}" --noconfirm -S paru-static; then
             # Fall back to the dynamically linked 'paru' binary.
             export CMD_AUR=/usr/bin/paru
             if ! ls "${CMD_AUR}" &> /dev/null; then
@@ -137,12 +146,22 @@ install_static_paru() {
     fi
 }
 
+aur_run() {
+    local aur_args=(--pacman "${CMD_PACMAN}")
+    # 'paru-static' shells out to 'pacman-conf' which is dynamically linked to old OpenSSL/libalpm
+    # until the full system upgrade completes. Point it at 'pacman-conf-static' when available.
+    if [[ "${CMD_AUR}" == *paru* ]] && [[ -x "${CMD_PACMAN_CONF}" ]]; then
+        aur_args+=(--pacman-conf "${CMD_PACMAN_CONF}")
+    fi
+    sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" "${aur_args[@]}" "$@"
+}
+
 # Both 'paru' and 'yay' support the same arguments here.
 # For backwards compatibility, this is reused by 'CMD_AUR_INSTALL'.
 # shellcheck disable=SC2329
 aur_install() {
     # shellcheck disable=SC2317
-    sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman "${CMD_PACMAN}" --noconfirm -S --needed --removemake "$@"
+    aur_run --noconfirm -S --needed --removemake "$@"
 }
 
 remove_unused_pkgs() {
@@ -254,7 +273,7 @@ check_update_aur() {
     fi
     # The arguments between 'paru' and 'yay' are different for checking package updates from themselves (not 'pacman').
     #if sudo -u "${WINESAPOS_USER_NAME}" yay --pacman ${CMD_PACMAN} -S -u -p | grep -q -P '^(file|http).*\.tar\.[a-z]+$'; then
-    aur_updates="$(sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman ${CMD_PACMAN} -Q -u -a)"
+    aur_updates="$(aur_run -Q -u -a)"
     if echo "${aur_updates}" | grep -q -P "\S"; then
         echo "AUR update available for these packages:"
         echo "${aur_updates}"
@@ -410,6 +429,10 @@ if [[ "${WINESAPOS_DISTRO_DETECTED}" == "steamos" ]]; then
 fi
 [[ -n "${kdialog_dbus}" ]] && sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 3
 
+"${CMD_CURL}" --location --remote-name 'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst' --output-dir /
+${CMD_PACMAN} --noconfirm -U /chaotic-mirrorlist.pkg.tar.zst
+rm -f /chaotic-*.pkg.tar.zst
+
 # Configure the Pacman configuration after the keys and mirrors have been installed for the Chaotic AUR.
 if ${CMD_PACMAN} -Q chaotic-mirrorlist; then
     if ${CMD_PACMAN} -Q chaotic-keyring; then
@@ -437,14 +460,12 @@ rm -f /etc/pacman.d/arch-mact2-mirrorlist
 "${CMD_CURL}" --location --remote-name https://raw.githubusercontent.com/NoaHimesaka1873/arch-mact2-PKGBUILDs/refs/heads/senpai/arch-mact2-mirrorlist/arch-mact2-mirrorlist --output-dir /etc//pacman.d/
 [[ -n "${kdialog_dbus}" ]] && sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 4
 
-"${CMD_CURL}" --location --remote-name 'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst' --output-dir /
-${CMD_PACMAN} --noconfirm -U /chaotic-mirrorlist.pkg.tar.zst
-rm -f /chaotic-*.pkg.tar.zst
-
 refresh_mirrorlist
 pacman_sync_dbs
 
 install_static_pacman
+CMD_PACMAN_INSTALL=("${CMD_PACMAN}" --noconfirm -S --needed)
+CMD_PACMAN_REMOVE=("${CMD_PACMAN}" -R -n -s --noconfirm)
 
 if [[ "${WINESAPOS_DISTRO_DETECTED}" == "manjaro" ]]; then
     ${CMD_PACMAN} --noconfirm -S archlinux-keyring manjaro-keyring
@@ -452,20 +473,61 @@ else
     ${CMD_PACMAN} --noconfirm -S archlinux-keyring
 fi
 crudini_wrapper --del /etc/pacman.conf core SigLevel
+install_static_paru
 echo "Enabling newer upstream Arch Linux package repositories complete."
 echo "Configuring package repositories complete."
 [[ -n "${kdialog_dbus}" ]] && sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog org.kde.kdialog.ProgressDialog.close
 
+# Upgrade glibc early (before coreutils or other packages that require a newer GLIBC symbol).
+glibc_pkgs=(glibc)
+for pkg in lib32-glibc glibc-locales; do
+    if ${CMD_PACMAN} -Q "${pkg}" &> /dev/null; then
+        glibc_pkgs+=("${pkg}")
+    fi
+done
+"${CMD_PACMAN_INSTALL[@]}" "${glibc_pkgs[@]}"
+
+# Handle the 'gcc-libs' package split into 'libgcc' and 'libstdc++' early
+# so subsequent package installations (including 'kdialog' on winesapOS 2) do not fail with file conflicts.
+# Include any installed sibling packages from the 'gcc' split package (such as 'gcc', 'libgccjit',
+# and 'lib32-gcc-libs') that pin exact 'gcc=' or 'gcc-libs=' versions.
+gcc_split_pkgs=(gcc-libs libgcc libstdc++)
+for pkg in gcc gcc-ada gcc-d gcc-fortran gcc-go gcc-m2 gcc-objc gcc-rust lib32-gcc-libs libgccjit lto-dump; do
+    if ${CMD_PACMAN} -Q "${pkg}" &> /dev/null; then
+        gcc_split_pkgs+=("${pkg}")
+    fi
+done
+"${CMD_PACMAN_INSTALL[@]}" "${gcc_split_pkgs[@]}"
+
+# On images without 'ostree' (such as winesapOS 2), upgrade 'gnupg', 'gpgme', 'libassuan', and 'pinentry'
+# together early so later installs (e.g., 'kdialog' or 'podman') cannot upgrade 'libassuan' 2.x -> 3.x
+# without upgrading 'gnupg', which breaks '/usr/bin/gpg' and causes 'GPGME error: Invalid crypto engine'.
+if ! ${CMD_PACMAN} -Q ostree &> /dev/null; then
+    "${CMD_PACMAN_INSTALL[@]}" gnupg gpgme libassuan pinentry
+fi
+
 if ! "${CMD_PACMAN}" -Q | grep -q kdialog; then
-    if ! "${CMD_PACMAN_INSTALL[@]}" kdialog; then
+    kdialog_pkgs=(kdialog)
+    # On older images (e.g., winesapOS 2) that have KF5 versions of these packages installed,
+    # upgrade them to KF6 alongside 'kdialog' so 'kdialog' can run and the later full system
+    # upgrade does not try to replace 'kcoreaddons' with 'kcoreaddons5' while KF6 packages need it.
+    for pkg in kauth kcoreaddons kwindowsystem; do
+        if ${CMD_PACMAN} -Q "${pkg}" &> /dev/null; then
+            kdialog_pkgs+=("${pkg}")
+        fi
+    done
+    if ! "${CMD_PACMAN_INSTALL[@]}" "${kdialog_pkgs[@]}"; then
         # winesapOS 2 ships old packages ('gpgme' 1.x and 'pinentry') that conflict with
         # newer dependencies of 'kdialog' ('gpgmepp' and 'libassuan' 3.x). Remove them
-        # first (they get replaced later by the full system upgrade) and try again.
+        # first and upgrade 'gnupg' alongside 'kdialog' so '/usr/bin/gpg' stays compatible with 'libassuan' 3.x.
         ${CMD_PACMAN} -R -n --nodeps --nodeps --noconfirm gpgme pinentry
-        if ! "${CMD_PACMAN_INSTALL[@]}" kdialog; then
+        if ! "${CMD_PACMAN_INSTALL[@]}" "${kdialog_pkgs[@]}" gnupg; then
             echo "WARNING: Failed to install 'kdialog'. The upgrade will continue without progress bars."
         fi
     fi
+fi
+if "${CMD_PACMAN}" -Q kdialog &> /dev/null; then
+    "${CMD_PACMAN}" -D --asexplicit kdialog
 fi
 echo "Setting up tools required for the progress bar complete."
 
@@ -613,8 +675,19 @@ echo "Running 3.0.1 to 3.1.0 upgrades..."
 kdialog_dbus=$(sudo -E -u "${WINESAPOS_USER_NAME}" kdialog --title "winesapOS Upgrade" --progressbar "Running 3.0.1 to 3.1.0 upgrades..." 7 | cut -d" " -f1)
 sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog showCancelButton false
 
-# Upgrade glibc and other essential libraries. This allows some programs to work during the upgrade process.
-"${CMD_PACMAN_INSTALL[@]}" glibc lib32-glibc openssl sudo
+# Upgrade OpenSSL along with 'sudo' (and its OpenSSL-linked dependencies 'libldap', 'libsasl', 'krb5')
+# as well as 'curl' and 'kmod' so they keep working when 'libssl.so.1.1' / 'libcrypto.so.1.1' are removed.
+# On images with OpenSSL 3.x (e.g., winesapOS 3.2.1 - 4.x), also install 'openssl-3' so existing
+# packages requiring 'libcrypto.so=3-64' and 'libssl.so=3-64' remain satisfied.
+openssl_pkgs=(openssl sudo libldap libsasl krb5 curl kmod)
+if ${CMD_PACMAN} -Q openssl 2> /dev/null | grep -q -P "^openssl 3\."; then
+    openssl_pkgs+=(openssl-3)
+fi
+"${CMD_PACMAN_INSTALL[@]}" "${openssl_pkgs[@]}"
+
+# Upgrade 'coreutils' ('sort') and 'git' ('git-remote-https') separately so they also keep working
+# after OpenSSL 1.1 -> 4.x without risking aborting the critical 'openssl'/'sudo' transaction above.
+"${CMD_PACMAN_INSTALL[@]}" coreutils git
 
 if ${CMD_PACMAN} -Q | grep -q libpamac-full; then
     echo "Removing Pamac..."
@@ -781,10 +854,10 @@ if ${CMD_PACMAN} -Q | grep -q game-devices-udev; then
         # 'game-devices-udev' replaces 'steam-devices' which old Manjaro 'steam-manjaro'
         # packages depend on. Remove it first to avoid an unresolvable dependency conflict.
         ${CMD_PACMAN} -R -n --nodeps --nodeps --noconfirm steam-manjaro
-        sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman ${CMD_PACMAN} --noconfirm -S --removemake game-devices-udev
+        aur_run --noconfirm -S --removemake game-devices-udev
         "${CMD_PACMAN_INSTALL[@]}" steam
     else
-        sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman ${CMD_PACMAN} --noconfirm -S --removemake game-devices-udev
+        aur_run --noconfirm -S --removemake game-devices-udev
     fi
 fi
 sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 4
@@ -1063,13 +1136,13 @@ if ${CMD_PACMAN} -Q firefox-esr-bin; then
 fi
 sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 1
 
-if ${CMD_PACMAN} -Q mangohud; then
-    "${CMD_PACMAN_REMOVE[@]}" mangohud lib32-mangohud goverlay
+if ${CMD_PACMAN} -Q goverlay; then
+    "${CMD_PACMAN_REMOVE[@]}" goverlay
     # 'goverlay-git' 1.8.10 and newer now conflict and replace the previous 'pascube' dependency because it is bundled now.
     if ${CMD_PACMAN} -Q pascube; then
         ${CMD_PACMAN} -R -n --nodeps --nodeps --noconfirm pascube
     fi
-    "${CMD_PACMAN_INSTALL[@]}" mangohud-git lib32-mangohud-git goverlay-git
+    "${CMD_PACMAN_INSTALL[@]}" goverlay-git
 fi
 sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 2
 
@@ -1508,7 +1581,7 @@ if ${CMD_PACMAN} -Q mangohud-git; then
     echo "Updating MangoHud to the new package names..."
     ${CMD_PACMAN} -R -n --nodeps --nodeps --noconfirm mangohud-git
     ${CMD_PACMAN} -R -n --nodeps --nodeps --noconfirm lib32-mangohud-git
-    "${CMD_PACMAN_INSTALL[@]}" mangohud lib32-mangohud-git
+    "${CMD_PACMAN_INSTALL[@]}" mangohud lib32-mangohud
     echo "Updating MangoHud to the new package names complete."
 fi
 
@@ -1550,7 +1623,7 @@ if ! ${CMD_PACMAN} -S -y --noconfirm base-devel; then
     # winesapOS 2 ships a monolithic 'gcc-libs' package that owns files now provided by the
     # split 'libgcc' and 'libstdc++' packages.
     echo "Working around the 'gcc-libs' package split for 'base-devel'..."
-    ${CMD_PACMAN} -S --noconfirm gcc-libs libgcc libstdc++
+    ${CMD_PACMAN} -S --noconfirm "${gcc_split_pkgs[@]}"
     if ! ${CMD_PACMAN} -S -y --noconfirm base-devel; then
         echo "WARNING: 'base-devel' installation failed. It will be retried after the full system upgrade."
     fi
@@ -1617,13 +1690,19 @@ echo "CURRENT PACKAGES BEFORE PACMAN UPGRADE:"
 ${CMD_PACMAN} -S -u --noconfirm
 
 # Check to see if the previous update failed by seeing if there are still packages to be downloaded for an upgrade.
-# If there are, try to upgrade all of the system packages one more time.
+# If there are, re-sync databases (in case a repository was updated mid-download) and retry with '--overwrite'.
 if ! check_update_pacman; then
     refresh_mirrorlist
+    pacman_sync_dbs
     # This second time, overwrite existing files on the file system to force the upgrade to continue.
     ${CMD_PACMAN} -S -u --overwrite '*' --noconfirm
+    # If cached packages from the first attempt failed checksum verification against the newly synced
+    # databases, Pacman deleted them above. Retry once more to re-download only those packages.
     if ! check_update_pacman; then
-        winesapos_upgrade_failure
+        ${CMD_PACMAN} -S -u --overwrite '*' --noconfirm
+        if ! check_update_pacman; then
+            winesapos_upgrade_failure
+        fi
     fi
 fi
 
@@ -1677,10 +1756,14 @@ if [[ "${plasma_desktop_major_ver}" -ge 6 ]] 2> /dev/null; then
         kdnssd5 \
         kemoticons \
         kfilemetadata5 \
+        kgamma5 \
         kholidays5 \
+        khotkeys \
+        kirigami2 \
         kitemmodels5 \
         kpeople5 \
         kunitconversion5 \
+        kwayland-server \
         modemmanager-qt5 \
         networkmanager-qt5 \
         phonon-qt5 \
@@ -1738,9 +1821,9 @@ echo "CURRENT PACKAGES BEFORE AUR UPGRADE:"
 # Older winesapOS images point at an older winesapOS repository that does not have it yet.
 install_static_paru
 
-sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman ${CMD_PACMAN} -S -y -y -u --noconfirm
+aur_run -S -y -y -u --noconfirm
 if ! check_update_aur; then
-    sudo -u "${WINESAPOS_USER_NAME}" "${CMD_AUR}" --pacman ${CMD_PACMAN} -S -y -y -u --overwrite '*' --noconfirm
+    aur_run -S -y -y -u --overwrite '*' --noconfirm
     # If there are still AUR package updates, report a failure.
     if ! check_update_aur; then
         winesapos_upgrade_failure
@@ -1773,7 +1856,7 @@ elif [[ "${WINESAPOS_DISTRO_DETECTED}" == "manjaro" ]]; then
         yes | ${CMD_PACMAN} -S holo-rel/filesystem
     fi
 elif [[ "${WINESAPOS_DISTRO_DETECTED}" == "steamos" ]]; then
-    yes | ${CMD_PACMAN} -S core/linux-lts core/linux-lts-headers linux-steamos linux-steamos-headers core/grub holo-rel/filesystem
+    yes | ${CMD_PACMAN} -S core/linux-lts core/linux-lts-headers core/grub holo-rel/filesystem
 fi
 echo "Upgrading ignored packages done."
 sudo -E -u "${WINESAPOS_USER_NAME}" "${qdbus_cmd}" "${kdialog_dbus}" /ProgressDialog Set org.kde.kdialog.ProgressDialog value 6
