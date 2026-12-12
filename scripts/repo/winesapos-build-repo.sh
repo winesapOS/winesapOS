@@ -207,7 +207,8 @@ export \
   CXX="musl-gcc -fno-link-libatomic" \
   CFLAGS+=' -D_LARGEFILE64_SOURCE -fno-link-libatomic' \
   CXXFLAGS+=' -D_LARGEFILE64_SOURCE -fno-link-libatomic'
-makepkg_fn pacman-static
+# 'pacman-static' is a build dependency of 'paru-static'.
+makepkg_fn pacman-static install
 unset CC CXX CFLAGS CXXFLAGS
 
 # 'paru-static' requires 'rustup' (not 'rust').
@@ -217,6 +218,7 @@ fi
 sudo -E "${CMD_PACMAN_INSTALL[@]}" rustup
 # Define a default toolchain for 'rustup' to work.
 rustup default stable
+cd "${WORK_DIR}"
 git clone https://github.com/winesapOS/aur-paru-static
 cd aur-paru-static
 makepkg_local_fn
